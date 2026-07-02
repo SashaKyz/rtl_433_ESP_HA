@@ -37,6 +37,7 @@ void ensureWiFi() {
 
   Log.notice(F("Connecting WiFi SSID %s" CR), WIFI_SSID);
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   unsigned long start = millis();
@@ -70,6 +71,7 @@ bool ensureMqtt() {
 
   Log.notice(F("Connecting MQTT %s:%d" CR), MQTT_HOST, MQTT_PORT);
   mqttClient.setServer(MQTT_HOST, MQTT_PORT);
+  mqttClient.setBufferSize(768);
   if (mqttClient.connect(MQTT_CLIENT_ID, MQTT_USER, MQTT_PASSWORD,
                          MQTT_BASE_TOPIC "/status", 0, true, "offline")) {
     mqttClient.publish(MQTT_BASE_TOPIC "/status", "online", true);
@@ -112,7 +114,7 @@ void logJson(JsonDocument jsondata) {
 }
 
 void publishJson(JsonDocument jsondata) {
-  if (!ensureMqtt()) {
+  if (!mqttClient.connected()) {
     return;
   }
 
@@ -147,11 +149,11 @@ void setup() {
   Log.begin(LOG_LEVEL, &Serial);
   Log.notice(F(" " CR));
   Log.notice(F("****** setup ******" CR));
-  ensureWiFi();
-  ensureMqtt();
   rf.initReceiver(RF_MODULE_RECEIVER_GPIO, RF_MODULE_FREQUENCY);
   rf.setCallback(rtl_433_Callback, messageBuffer, JSON_MSG_BUFFER);
   rf.enableReceiver();
+  ensureWiFi();
+  ensureMqtt();
   Log.notice(F("****** setup complete ******" CR));
   rf.getModuleStatus();
 }

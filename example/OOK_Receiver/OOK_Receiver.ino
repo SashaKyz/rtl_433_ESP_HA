@@ -5,24 +5,92 @@
 
 #include <ArduinoJson.h>
 #include <ArduinoLog.h>
+#include <PubSubClient.h>
+#include <WiFi.h>
 #include <rtl_433_ESP.h>
+
+#include "config.h"
 
 #ifndef RF_MODULE_FREQUENCY
 #  define RF_MODULE_FREQUENCY 433.92
 #endif
+
+#define RF_MODULE_CS    5
+#define RF_MODULE_GDO0  22
+#define RF_MODULE_GDO2  4
 
 #define JSON_MSG_BUFFER 512
 
 char messageBuffer[JSON_MSG_BUFFER];
 
 rtl_433_ESP rf; // use -1 to disable transmitter
+WiFiClient wifiClient;
+PubSubClient mqttClient(wifiClient);
 
 int count = 0;
+unsigned long nextMqttReconnectAttempt = 0;
+
+void ensureWiFi() {
+  if (WiFi.status() == WL_CONNECTED) {
+    return;
+  }
+
+  Log.notice(F("Connecting WiFi SSID %s" CR), WIFI_SSID);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
+    delay(250);
+    Log.notice(F("."));
+  }
+  Log.notice(F(CR));
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Log.notice(F("WiFi connected, IP %s" CR), WiFi.localIP().toString().c_str());
+  } else {
+    Log.warning(F("WiFi connection timed out" CR));
+  }
+}
+
+bool ensureMqtt() {
+  if (mqttClient.connected()) {
+    return true;
+  }
+
+  if (millis() < nextMqttReconnectAttempt) {
+    return false;
+  }
+  nextMqttReconnectAttempt = millis() + 5000;
+
+  ensureWiFi();
+  if (WiFi.status() != WL_CONNECTED) {
+    return false;
+  }
+
+  Log.notice(F("Connecting MQTT %s:%d" CR), MQTT_HOST, MQTT_PORT);
+  mqttClient.setServer(MQTT_HOST, MQTT_PORT);
+  if (mqttClient.connect(MQTT_CLIENT_ID, MQTT_USER, MQTT_PASSWORD,
+                         MQTT_BASE_TOPIC "/status", 0, true, "offline")) {
+    mqttClient.publish(MQTT_BASE_TOPIC "/status", "online", true);
+    Log.notice(F("MQTT connected" CR));
+    return true;
+  }
+
+  Log.warning(F("MQTT connect failed, rc=%d" CR), mqttClient.state());
+  return false;
+}
 
 void rtl_433_Callback(char* message) {
   JsonDocument jsonDocument;
-  deserializeJson(jsonDocument,message);
+  DeserializationError error = deserializeJson(jsonDocument, message);
+  if (error) {
+    Log.warning(F("JSON parse failed: %s" CR), error.c_str());
+    return;
+  }
+
   logJson(jsonDocument);
+  publishJson(jsonDocument);
   count++;
 }
 
@@ -43,8 +111,35 @@ void logJson(JsonDocument jsondata) {
 #endif
 }
 
+void publishJson(JsonDocument jsondata) {
+  if (!ensureMqtt()) {
+    return;
+  }
+
+  const char* model = jsondata["model"] | "unknown";
+  const char* esn = jsondata["esn"] | "";
+  const int id = jsondata["id"] | 0;
+
+  char deviceId[24];
+  if (strlen(esn) > 0) {
+    strlcpy(deviceId, esn, sizeof(deviceId));
+  } else {
+    snprintf(deviceId, sizeof(deviceId), "%d", id);
+  }
+
+  char topic[128];
+  snprintf(topic, sizeof(topic), "%s/%s/%s", MQTT_BASE_TOPIC, model, deviceId);
+
+  char payload[JSON_MSG_BUFFER];
+  serializeJson(jsondata, payload, sizeof(payload));
+
+  if (!mqttClient.publish(topic, payload, true)) {
+    Log.warning(F("MQTT publish failed: %s" CR), topic);
+  }
+}
+
 void setup() {
-  Serial.begin(921600);
+  Serial.begin(460800);
   delay(1000);
 #ifndef LOG_LEVEL
   LOG_LEVEL_SILENT
@@ -52,6 +147,8 @@ void setup() {
   Log.begin(LOG_LEVEL, &Serial);
   Log.notice(F(" " CR));
   Log.notice(F("****** setup ******" CR));
+  ensureWiFi();
+  ensureMqtt();
   rf.initReceiver(RF_MODULE_RECEIVER_GPIO, RF_MODULE_FREQUENCY);
   rf.setCallback(rtl_433_Callback, messageBuffer, JSON_MSG_BUFFER);
   rf.enableReceiver();
@@ -109,6 +206,11 @@ float step = stepMin;
 
 void loop() {
   rf.loop();
+  if (mqttClient.connected()) {
+    mqttClient.loop();
+  } else {
+    ensureMqtt();
+  }
 #if defined(setBitrate) || defined(setFreqDev) || defined(setRxBW)
   char stepPrint[8];
   if (uptime() > next) {

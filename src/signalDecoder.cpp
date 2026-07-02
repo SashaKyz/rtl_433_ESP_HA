@@ -367,7 +367,10 @@ void rtlSetup() {
     // end of fragment
 
 #else
-    memcpy(&cfg->devices[0], &lacrosse_tx141x, sizeof(r_device));
+    if (rtl_433_ESP::ookModulation) {
+      memcpy(&cfg->devices[0], &dsc_security, sizeof(r_device));
+      memcpy(&cfg->devices[1], &dsc_security_ws4945, sizeof(r_device));
+    }
 #endif
 
 #ifdef RTL_FLEX
